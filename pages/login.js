@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useRouter } from 'next/router'
 import { supabase } from '../lib/supabase'
 import Logo from '../components/Logo'
+import EmailCode from '../components/EmailCode'
 import { APPLE_SIGNIN_ENABLED } from '../lib/flags'
 
 export default function Login() {
@@ -13,22 +14,12 @@ export default function Login() {
   const [loading, setLoading] = useState(false)
   const [ssoLoading, setSSOLoading] = useState(null) // 'google' | 'apple'
   const [error, setError] = useState('')
-  const [unconfirmed, setUnconfirmed] = useState(false) // signed up but hasn't clicked the email link
-  const [resendState, setResendState] = useState('idle') // idle | sending | sent | error
+  const [unconfirmed, setUnconfirmed] = useState(false) // signed up but hasn't confirmed their email yet
 
   // Prefill from /login?email=... (e.g. sent here from signup)
   useEffect(() => {
     if (router.isReady && typeof router.query.email === 'string') setEmail(router.query.email)
   }, [router.isReady, router.query.email])
-
-  async function resendConfirmation() {
-    setResendState('sending')
-    const { error: err } = await supabase.auth.resend({
-      type: 'signup', email: email.trim().toLowerCase(),
-      options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
-    })
-    setResendState(err ? 'error' : 'sent')
-  }
 
   // ── Styles (matching existing codebase patterns) ────────────────────────
   const fl = {
@@ -59,7 +50,7 @@ export default function Login() {
   // ── Handlers ─────────────────────────────────────────────────────────────
   async function handleLogin(e) {
     e.preventDefault()
-    setError(''); setUnconfirmed(false); setResendState('idle')
+    setError(''); setUnconfirmed(false)
     if (!email.trim() || !password) { setError('Please enter your email and password.'); return }
     setLoading(true)
     const { data, error: err } = await supabase.auth.signInWithPassword({
@@ -70,7 +61,7 @@ export default function Login() {
     if (err) {
       if (err.code === 'email_not_confirmed' || err.message.toLowerCase().includes('not confirmed')) {
         setUnconfirmed(true)
-        setError('Please confirm your email first. Tap the link we sent when you signed up.')
+        setError('Please confirm your email first. Enter the code from your signup email, or send yourself a new one.')
       } else if (err.message.toLowerCase().includes('invalid')) {
         setError('Incorrect email or password.')
       } else if (err.message.toLowerCase().includes('rate')) {
@@ -161,16 +152,13 @@ export default function Login() {
             borderRadius: 10, padding: '12px 16px', marginBottom: 24, lineHeight: 1.5,
           }}>
             {error}
-            {unconfirmed && (
-              <div style={{ marginTop: 10 }}>
-                <button type="button" onClick={resendConfirmation} disabled={resendState === 'sending'}
-                  style={{ fontFamily: 'var(--ui)', fontSize: 12, fontWeight: 700, color: 'var(--ink)', background: 'none', border: '1.5px solid var(--bd2)', borderRadius: 8, padding: '8px 14px', cursor: 'pointer' }}>
-                  {resendState === 'sending' ? 'Sending\u2026' : 'Resend confirmation email'}
-                </button>
-                {resendState === 'sent' && <span style={{ marginLeft: 10, color: 'var(--sg)' }}>Sent. Check your inbox.</span>}
-                {resendState === 'error' && <span style={{ marginLeft: 10 }}>Couldn{'\u2019'}t send. Try again in a minute.</span>}
-              </div>
-            )}
+          </div>
+        )}
+
+        {/* Not confirmed yet: enter the code here (a new code is one tap away) */}
+        {unconfirmed && (
+          <div style={{ background: 'var(--sf)', border: '1px solid var(--bd)', borderRadius: 14, padding: '20px 22px', marginBottom: 28 }}>
+            <EmailCode key={email.trim().toLowerCase()} email={email.trim().toLowerCase()} startIn={0} />
           </div>
         )}
 
