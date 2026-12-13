@@ -3,6 +3,7 @@ import { useRouter } from 'next/router'
 import { supabase } from '../lib/supabase'
 import Logo from '../components/Logo'
 import EmailCode from '../components/EmailCode'
+import { savePendingInvite, readPendingInvite, clearPendingInvite } from '../lib/pendingInvite'
 import { normalizeTag, normalizeTags } from '../lib/tags'
 import { olSearch } from '../lib/olSearch'
 import { isWeakPassword, weakPasswordText } from '../lib/passwordRules'
@@ -107,6 +108,11 @@ export default function Signup() {
   // "Confirm email" ON: after signUp there's no session until the email link is
   // clicked. awaitingEmail holds the address while we show "Check your inbox".
   const [awaitingEmail, setAwaitingEmail] = useState('')
+  // Arrived from an invite link (/join/<code> → /signup?invite=<code>): remember it
+  // so the person lands back on the invite after onboarding (lib/pendingInvite).
+  useEffect(() => {
+    if (router.isReady && typeof router.query.invite === 'string') savePendingInvite(router.query.invite)
+  }, [router.isReady, router.query.invite])
 
   const [regData, setRD] = useState({
     first: '', last: '', email: '', password: '',
@@ -269,7 +275,8 @@ export default function Signup() {
     loadClubs()
   }
   // Interest screens' exits: readers continue to club suggestions; hosts finish
-  const afterInterests = () => (mode === 'individual' ? goToRooms() : finishAndRedirect(createdUser?.id))
+  // (With a pending invite, skip club suggestions: the invite is where they're headed.)
+  const afterInterests = () => (mode === 'individual' && !readPendingInvite() ? goToRooms() : finishAndRedirect(createdUser?.id))
 
   function searchBook(val) {
     setBkQ(val)
@@ -499,6 +506,9 @@ export default function Signup() {
   async function finishAndRedirect(userId) {
     await saveInterests(userId)
     await markOnboarded()
+    // Came in through an invite link: finish by joining that club
+    const invite = readPendingInvite()
+    if (invite) { clearPendingInvite(); router.push(`/join/${encodeURIComponent(invite)}`); return }
         const { data: membership } = await supabase
       .from('club_members')
       .select('club_id, role')
@@ -965,7 +975,7 @@ export default function Signup() {
                   {['invite', 'open'].map(p => (
                     <div key={p} style={{ flex: 1, padding: '18px 20px', borderRadius: 12, border: clubData.privacy === p ? '2px solid var(--tc)' : '1.5px solid var(--bd)', background: clubData.privacy === p ? 'rgba(194,122,90,0.04)' : 'var(--sf)', cursor: 'pointer', textAlign: 'center' }} onClick={() => setCD(d => ({ ...d, privacy: p }))}>
                       <div style={{ fontFamily: 'var(--ui)', fontSize: 13, fontWeight: 700, color: 'var(--ink)', marginBottom: 4 }}>{p === 'invite' ? 'Invite Only' : 'Open'}</div>
-                      <div style={{ fontFamily: 'var(--ui)', fontSize: 11, color: 'var(--txD)' }}>{p === 'invite' ? 'Members join via link' : 'Anyone can find & join'}</div>
+                      <div style={{ fontFamily: 'var(--ui)', fontSize: 11, color: 'var(--txD)' }}>{p === 'invite' ? 'Join by invite link or request' : 'Anyone can find & join'}</div>
                     </div>
                   ))}
                 </div>
