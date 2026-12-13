@@ -15,6 +15,8 @@ const VERB = {
   follow: 'started following you',
   reply: 'replied to you',
   club_post: 'posted',
+  join_request: 'asked to join your club',
+  join_approved: 'let you into their club',
 }
 function clubPostText(n) {
   const c = n.count || 1
