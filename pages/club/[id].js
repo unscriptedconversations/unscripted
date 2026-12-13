@@ -193,6 +193,15 @@ export default function ClubPage() {
   const [showEditProfile, setShowEditProfile] = useState(false)
   const [editForm, setEditForm] = useState({ fav_book: '', fav_book_author: '', one_word: '', fav_cartoon: '' })
   const [chatUnread, setChatUnread] = useState(0)
+  // Invite-only clubs (club_privacy_1/2.sql): invite codes and join requests go through RPCs
+  const [inviteCode, setInviteCode] = useState('')
+  const [myRequest, setMyRequest] = useState(null) // null | 'pending'
+  const [requestMsg, setRequestMsg] = useState('')
+  const [joinBusy, setJoinBusy] = useState(false)
+  const [joinError, setJoinError] = useState('')
+  const [joinRequests, setJoinRequests] = useState([])
+  const [reqBusy, setReqBusy] = useState(null) // request id being approved/declined
+  const [reqError, setReqError] = useState('')
   const viewRef = useRef('feed')
   useEffect(() => { viewRef.current = view }, [view])
 
@@ -217,6 +226,30 @@ export default function ClubPage() {
   }, [])
 
   useEffect(() => { if (id) loadClub() }, [id])
+
+  // Membership-dependent extras: my invite link to share, my pending request,
+  // and (hosts) the list of requests to join.
+  const meId = currentUser?.id
+  const myMembership = memberships.find(m => m.member_id === meId)
+  const amHost = !!meId && (myMembership?.role === 'host' || club?.creator_id === meId)
+  const amMember = !!myMembership || (!!meId && club?.creator_id === meId)
+  useEffect(() => {
+    if (!club || !meId) { setInviteCode(''); setMyRequest(null); setJoinRequests([]); return }
+    if (amMember) {
+      setMyRequest(null)
+      supabase.rpc('get_club_invite_code', { p_club: club.id })
+        .then(({ data }) => setInviteCode(data || club.invite_code || ''))
+    } else {
+      setInviteCode('')
+      if (club.privacy === 'invite') loadMyRequest()
+    }
+    if (amHost) loadJoinRequests(); else setJoinRequests([])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [club?.id, club?.privacy, meId, amMember, amHost])
+  // Hosts arriving from a "wants to join" notification land on Settings
+  useEffect(() => {
+    if (router.query.tab === 'requests' && amHost) setView('settings')
+  }, [router.query.tab, amHost])
 
   // Reading streak: visiting the club page counts as reading activity (once/day).
   useEffect(() => {
@@ -526,8 +559,58 @@ export default function ClubPage() {
     router.push('/')
   }
 
+  async function loadMyRequest() {
+    if (!currentUser) return
+    const { data } = await supabase.from('club_join_requests').select('id')
+      .eq('club_id', id).eq('member_id', currentUser.id).eq('status', 'pending').maybeSingle()
+    setMyRequest(data ? 'pending' : null)
+  }
+  async function loadJoinRequests() {
+    const { data } = await supabase.from('club_join_requests')
+      .select('id, message, created_at, member:members!club_join_requests_member_id_fkey(*)')
+      .eq('club_id', id).eq('status', 'pending').order('created_at')
+    setJoinRequests(data || [])
+  }
+  // Open club: join straight away
+  async function joinOpenClub() {
+    if (!currentUser || joinBusy) return
+    setJoinBusy(true); setJoinError('')
+    const { error } = await supabase.from('club_members').insert({ club_id: id, member_id: currentUser.id, role: 'member' })
+    setJoinBusy(false)
+    if (error) { setJoinError(`Couldn\u2019t join just now. Please try again.${error.code ? ` (Error code: ${error.code})` : ''}`); return }
+    loadClub()
+  }
+  // Invite-only club: ask the host
+  async function requestToJoin() {
+    if (!currentUser || joinBusy) return
+    setJoinBusy(true); setJoinError('')
+    const { data, error } = await supabase.rpc('request_to_join', { p_club: id, p_message: requestMsg.trim() || null })
+    setJoinBusy(false)
+    if (error) { setJoinError(`Couldn\u2019t send your request. Please try again.${error.code ? ` (Error code: ${error.code})` : ''}`); return }
+    if (data === 'joined' || data === 'already_member') { loadClub(); return }
+    setMyRequest('pending'); setRequestMsg('')
+  }
+  async function cancelRequest() {
+    if (joinBusy) return
+    setJoinBusy(true); setJoinError('')
+    const { error } = await supabase.rpc('cancel_join_request', { p_club: id })
+    setJoinBusy(false)
+    if (error) { setJoinError('Couldn\u2019t cancel just now. Please try again.'); return }
+    setMyRequest(null)
+  }
+  async function decideRequest(rid, approve) {
+    if (reqBusy) return
+    setReqBusy(rid); setReqError('')
+    const { error } = await supabase.rpc('decide_join_request', { p_request: rid, p_approve: approve })
+    setReqBusy(null)
+    if (error) { setReqError(`Couldn\u2019t update that request. Please try again.${error.code ? ` (Error code: ${error.code})` : ''}`); return }
+    setJoinRequests(rs => rs.filter(r => r.id !== rid))
+    if (approve) loadClub()
+  }
+
   async function copyInviteLink() {
-    const link = `${window.location.origin}/join/${club.invite_code}`
+    if (!inviteCode) return
+    const link = `${window.location.origin}/join/${inviteCode}`
     try { await navigator.clipboard.writeText(link) } catch { }
     setInviteCopied(true)
     setTimeout(() => setInviteCopied(false), 2000)
@@ -541,7 +624,7 @@ export default function ClubPage() {
     setShowSharePrompt(false)
     router.replace(`/club/${id}`, undefined, { shallow: true })
   }
-  const shareInviteLink = () => `${window.location.origin}/join/${club?.invite_code}`
+  const shareInviteLink = () => `${window.location.origin}/join/${inviteCode}`
   function shareByEmail() {
     const subject = encodeURIComponent('Join my book club on unscripted')
     const body = encodeURIComponent(`I started "${club?.name}" on unscripted — come read with me:\n\n${shareInviteLink()}`)
@@ -666,6 +749,31 @@ export default function ClubPage() {
   const isMuted = muteVal && new Date(muteVal) > new Date()
   const isHost = currentMembership?.role === 'host' || club?.creator_id === currentUser?.id
   const isMember = !!currentMembership
+  // Invite-only club, not a member: show the club card and a way in, not the conversations
+  const locked = club?.privacy === 'invite' && !isMember && !isHost
+  const lockBtn = { fontFamily: 'var(--ui)', fontSize: 12, fontWeight: 700, letterSpacing: 2, textTransform: 'uppercase', color: '#FFF', background: 'var(--tc)', border: 'none', borderRadius: 10, padding: '13px 24px', cursor: joinBusy ? 'default' : 'pointer', opacity: joinBusy ? 0.6 : 1 }
+  const lockedPanel = locked && (
+    <div style={{ background: 'var(--sf)', border: '1px solid var(--bd)', borderRadius: 14, padding: '28px 26px', marginBottom: 28, textAlign: 'center' }}>
+      <div style={{ fontSize: 28, marginBottom: 10 }} aria-hidden="true">{'\uD83D\uDD12'}</div>
+      <div style={{ fontFamily: 'var(--hd)', fontSize: 22, fontWeight: 600, color: 'var(--ink)', marginBottom: 8 }}>This club is invite-only</div>
+      <div style={{ fontFamily: 'var(--ui)', fontSize: 13, color: 'var(--txD)', lineHeight: 1.6, maxWidth: 420, margin: '0 auto 20px' }}>
+        {myRequest === 'pending'
+          ? 'Your request is with the host. You\u2019ll get a notification when you\u2019re in.'
+          : 'Its conversations are for members. Join with an invite link from a member, or ask the host to let you in.'}
+      </div>
+      {!currentUser ? (
+        <button style={lockBtn} onClick={() => router.push(`/login?redirect=/club/${id}`)}>Log in to ask to join</button>
+      ) : myRequest === 'pending' ? (
+        <button style={{ ...lockBtn, color: 'var(--ink)', background: 'none', border: '1.5px solid var(--bd2)' }} disabled={joinBusy} onClick={cancelRequest}>{joinBusy ? 'Cancelling\u2026' : 'Cancel request'}</button>
+      ) : (
+        <div style={{ maxWidth: 420, margin: '0 auto', textAlign: 'left' }}>
+          <textarea className="field-input" rows={2} maxLength={300} value={requestMsg} onChange={e => setRequestMsg(e.target.value)} placeholder="Add a note for the host (optional)" style={{ resize: 'vertical', marginBottom: 12 }} />
+          <button style={{ ...lockBtn, width: '100%' }} disabled={joinBusy} onClick={requestToJoin}>{joinBusy ? 'Sending\u2026' : 'Request to join'}</button>
+        </div>
+      )}
+      {joinError && <div role="alert" style={{ fontFamily: 'var(--ui)', fontSize: 12, color: '#A0603E', marginTop: 12 }}>{joinError}</div>}
+    </div>
+  )
   const meetingUrl = (club?.meeting_url || '').trim()
   const meetingProvider = /zoom\.(us|com)/i.test(meetingUrl) ? 'Zoom' : /teams\.(microsoft|live)/i.test(meetingUrl) ? 'Teams' : /meet\.google/i.test(meetingUrl) ? 'Google Meet' : 'video call'
   const profilePostCount = profileMember ? posts.filter(p => p.member_id === profileMember.id).length : 0
@@ -880,6 +988,7 @@ export default function ClubPage() {
         {/* FEED */}
         {view === 'feed' && <div className="main-grid" style={{ paddingBottom: 80 }}>
           <div>
+            {locked ? lockedPanel : <>
             {nowReading}
             <style>{`.club-shelf-mobile { display: none } @media (max-width: 800px) { .club-shelf-mobile { display: block } }`}</style>
             <div className="club-shelf-mobile" style={{ marginBottom: 28 }}>{clubShelf}</div>
@@ -919,8 +1028,9 @@ export default function ClubPage() {
               </div>}
             </div>}
             {allFeedThemes.length > 0 && <div className="theme-filter"><span className="section-title" style={{ marginRight: 8 }}>Themes</span><ThemePill t="All" active={!filterTheme} onClick={() => setFilterTheme(null)} />{allFeedThemes.map(t => <ThemePill key={t} t={t} active={filterTheme === t} onClick={() => setFilterTheme(filterTheme === t ? null : t)} />)}</div>}
-            {(isMember || isHost) ? <div className="compose"><div className="compose-row"><MemberAvatar member={currentUser} size={36} /><textarea id="feed-compose" className="compose-input" placeholder="Say what's on your mind..." value={newPost} onChange={e => setNewPost(e.target.value)} rows={2} /></div><div className="compose-depth"><div className="compose-depth-label">Optional — add depth</div><div className="compose-depth-row"><span className="compose-depth-name">Sitting with</span><input className="compose-depth-input italic" placeholder="A line from the book..." value={newSit} onChange={e => setNewSit(e.target.value)} /></div><div className="compose-depth-row"><span className="compose-depth-name">Themes</span><input className="compose-depth-input" placeholder="survival, identity (comma separated)" value={newThemes} onChange={e => setNewThemes(e.target.value)} /></div></div><div className="compose-foot"><select className="tag-select" id="club-tag-select" value={newTag} onChange={e => setNewTag(e.target.value)}><option value="community">Community</option><option value="reflection">Reflection</option><option value="book">Book</option></select><button className="share-btn" disabled={!newPost.trim()} onClick={submitPost}>Share</button></div></div> : currentUser ? <div className="compose compose-cta" onClick={() => { if (club?.invite_code) router.push('/join/' + club.invite_code) }}><p className="compose-placeholder">Join this club to post…</p></div> : <div className="compose compose-cta" onClick={() => router.push('/signup')}><p className="compose-placeholder">Join to share your thoughts...</p></div>}
+            {(isMember || isHost) ? <div className="compose"><div className="compose-row"><MemberAvatar member={currentUser} size={36} /><textarea id="feed-compose" className="compose-input" placeholder="Say what's on your mind..." value={newPost} onChange={e => setNewPost(e.target.value)} rows={2} /></div><div className="compose-depth"><div className="compose-depth-label">Optional — add depth</div><div className="compose-depth-row"><span className="compose-depth-name">Sitting with</span><input className="compose-depth-input italic" placeholder="A line from the book..." value={newSit} onChange={e => setNewSit(e.target.value)} /></div><div className="compose-depth-row"><span className="compose-depth-name">Themes</span><input className="compose-depth-input" placeholder="survival, identity (comma separated)" value={newThemes} onChange={e => setNewThemes(e.target.value)} /></div></div><div className="compose-foot"><select className="tag-select" id="club-tag-select" value={newTag} onChange={e => setNewTag(e.target.value)}><option value="community">Community</option><option value="reflection">Reflection</option><option value="book">Book</option></select><button className="share-btn" disabled={!newPost.trim()} onClick={submitPost}>Share</button></div></div> : currentUser ? <div className="compose compose-cta" onClick={joinOpenClub}><p className="compose-placeholder">{joinBusy ? 'Joining\u2026' : 'Join this club to post\u2026'}</p>{joinError && <p role="alert" style={{ fontFamily: 'var(--ui)', fontSize: 12, color: '#A0603E', margin: '6px 0 0' }}>{joinError}</p>}</div> : <div className="compose compose-cta" onClick={() => router.push('/signup')}><p className="compose-placeholder">Join to share your thoughts...</p></div>}
             {filteredPosts.map(p => { const m = p.member || {}; const th = parseThemes(p.themes); return <div key={p.id} className="feed-card"><div className="feed-header"><MemberAvatar member={m} size={32} /><div><span className="feed-name" onClick={() => openProfile(m)}>{m.first_name}</span><span className="feed-time">{timeAgo(p.created_at)}</span></div><span style={{ marginLeft: 'auto' }}><Tag tag={p.tag} /></span></div><div className="feed-body">{renderContent(p.content)}</div>{p.sitting_with && <div className="sitting-with"><div className="sitting-label">Sitting with</div><div className="sitting-text">"{p.sitting_with}"</div></div>}{th.length > 0 && <div className="theme-pills">{th.map(t => <ThemePill key={t} t={t} active={filterTheme === t} onClick={() => setFilterTheme(filterTheme === t ? null : t)} />)}</div>}<div className="feed-actions"><button className={`feed-action ${isLiked(p.id) ? 'liked' : ''}`} onClick={() => toggleLike(p.id)}>{isLiked(p.id) ? '\u2665' : '\u2661'} {likeCount(p.id)}</button>{deleteControl('post', p.id, p.member_id, { marginLeft: 'auto' })}</div></div> })}
+            </>}
           </div>
           <div className="sidebar">
             <div className="sidebar-section">{clubShelf}</div>
@@ -928,7 +1038,8 @@ export default function ClubPage() {
         </div>}
 
         {/* BOOKSHELF / DISCUSSIONS */}
-        {view === 'disc' && <div style={{ paddingBottom: 80 }}>
+        {view === 'disc' && locked && <div style={{ paddingBottom: 80 }}>{lockedPanel}</div>}
+        {view === 'disc' && !locked && <div style={{ paddingBottom: 80 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}><button className="thread-view-back" onClick={() => setView('feed')}>← Back to feed</button>{isHost && <button style={{ fontFamily: 'var(--ui)', fontSize: 10, fontWeight: 700, letterSpacing: 2, textTransform: 'uppercase', color: 'var(--ink)', background: 'none', border: '1.5px solid var(--bd2)', borderRadius: 8, padding: '9px 18px', cursor: 'pointer' }} onClick={() => setShowAddBook(true)}>+ Add book</button>}</div>
           <div className="shelf">{books.map(b => <div key={b.id} className={`shelf-item ${selBook === b.id ? 'active' : ''}`} onClick={() => { setSelBook(b.id); setDiscMode('chapters') }}><div className={`shelf-title ${selBook === b.id ? 'inv' : ''}`}>{b.title}</div><div className={`shelf-author ${selBook === b.id ? 'inv' : ''}`}>{b.author}</div><span className="tag" style={{ background: b.status === 'current' ? (selBook === b.id ? 'rgba(194,122,90,0.25)' : 'var(--tcD)') : (selBook === b.id ? 'rgba(94,122,98,0.25)' : 'rgba(94,122,98,0.1)'), color: b.status === 'current' ? 'var(--tc)' : 'var(--sg)', width: 'fit-content', marginTop: 4 }}>{b.status === 'current' ? 'Reading Now' : 'Completed'}</span><ChapterProgress book={b} /></div>)}</div>
 
@@ -978,7 +1089,7 @@ export default function ClubPage() {
         </div>}
 
         {/* THREAD */}
-        {view === 'thread' && activeThread && <div style={{ paddingBottom: 80 }}>
+        {view === 'thread' && activeThread && !locked && <div style={{ paddingBottom: 80 }}>
           <div className="thread-view-header">
             <button className="thread-view-back" onClick={() => setView('disc')}>← Back to discussions</button>
             <div className="thread-view-title">{activeThread.title}</div>
@@ -1041,6 +1152,28 @@ export default function ClubPage() {
             </button>
           </div>}
 
+          {/* ── Requests to join (host; invite-only clubs) ───────────── */}
+          {isHost && (club.privacy === 'invite' || joinRequests.length > 0) && <div style={{ marginBottom: 40 }}>
+            <div style={{ fontFamily: 'var(--ui)', fontSize: 9, fontWeight: 700, letterSpacing: 3, textTransform: 'uppercase', color: 'var(--txD)', marginBottom: 12, paddingBottom: 10, borderBottom: '1px solid var(--bd)' }}>Requests to join{joinRequests.length ? ` (${joinRequests.length})` : ''}</div>
+            {joinRequests.length === 0
+              ? <div style={{ fontFamily: 'var(--ui)', fontSize: 13, color: 'var(--txD)', lineHeight: 1.6 }}>No requests right now. Readers who find your club can ask to join, and they{'\u2019'}ll show up here.</div>
+              : joinRequests.map(r => (
+                <div key={r.id} style={{ display: 'flex', gap: 12, alignItems: 'flex-start', padding: '14px 0', borderBottom: '1px solid var(--bd)' }}>
+                  <MemberAvatar member={r.member} size={36} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontFamily: 'var(--ui)', fontSize: 14, fontWeight: 700, color: 'var(--ink)' }}>{(r.member && `${r.member.first_name || ''} ${r.member.last_name || ''}`.trim()) || 'A reader'}</div>
+                    <div style={{ fontFamily: 'var(--ui)', fontSize: 11, color: 'var(--txD)', marginTop: 2 }}>Asked {timeAgo(r.created_at) === 'now' ? 'just now' : `${timeAgo(r.created_at)} ago`}</div>
+                    {r.message && <div style={{ fontFamily: 'var(--hd)', fontSize: 14, fontStyle: 'italic', color: 'var(--txM)', marginTop: 6, lineHeight: 1.5, overflowWrap: 'anywhere' }}>{'\u201C'}{r.message}{'\u201D'}</div>}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                    <button disabled={!!reqBusy} onClick={() => decideRequest(r.id, true)} style={{ fontFamily: 'var(--ui)', fontSize: 10, fontWeight: 700, letterSpacing: 1.5, textTransform: 'uppercase', color: '#FFF', background: 'var(--sg)', border: 'none', borderRadius: 8, padding: '9px 12px', cursor: 'pointer', opacity: reqBusy ? 0.6 : 1 }}>{reqBusy === r.id ? '\u2026' : 'Approve'}</button>
+                    <button disabled={!!reqBusy} onClick={() => decideRequest(r.id, false)} style={{ fontFamily: 'var(--ui)', fontSize: 10, fontWeight: 700, letterSpacing: 1.5, textTransform: 'uppercase', color: 'var(--ink)', background: 'none', border: '1.5px solid var(--bd2)', borderRadius: 8, padding: '9px 12px', cursor: 'pointer', opacity: reqBusy ? 0.6 : 1 }}>Decline</button>
+                  </div>
+                </div>
+              ))}
+            {reqError && <div role="alert" style={{ fontFamily: 'var(--ui)', fontSize: 12, color: '#A0603E', marginTop: 10 }}>{reqError}</div>}
+          </div>}
+
           {/* ── SECTION 2: Privacy & Invite ──────────────────────────── */}
           <div style={{ marginBottom: 40 }}>
             <div style={{ fontFamily: 'var(--ui)', fontSize: 9, fontWeight: 700, letterSpacing: 3, textTransform: 'uppercase', color: 'var(--txD)', marginBottom: 20, paddingBottom: 10, borderBottom: '1px solid var(--bd)' }}>Privacy & Invite</div>
@@ -1055,14 +1188,14 @@ export default function ClubPage() {
                   }}
                 >
                   <div style={{ fontFamily: 'var(--ui)', fontSize: 13, fontWeight: 700, color: 'var(--ink)', marginBottom: 4 }}>{p === 'invite' ? 'Invite Only' : 'Open'}</div>
-                  <div style={{ fontFamily: 'var(--ui)', fontSize: 11, color: 'var(--txD)' }}>{p === 'invite' ? 'Members join via link' : 'Anyone can find & join'}</div>
+                  <div style={{ fontFamily: 'var(--ui)', fontSize: 11, color: 'var(--txD)' }}>{p === 'invite' ? 'Members join by invite link or approved request' : 'Anyone can find & join'}</div>
                 </div>
               ))}
             </div>
             <label className="field-label">Invite Link</label>
             <div style={{ display: 'flex', gap: 8 }}>
               <div style={{ flex: 1, padding: '14px 18px', background: 'var(--bg)', border: '1px solid var(--bd2)', borderRadius: 10, fontFamily: 'var(--ui)', fontSize: 13, color: 'var(--txM)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {typeof window !== 'undefined' ? window.location.origin : 'https://www.unscriptedbook.club'}/join/{club.invite_code}
+                {typeof window !== 'undefined' ? window.location.origin : 'https://www.unscriptedbook.club'}/join/{inviteCode || '\u2026'}
               </div>
               <button
                 onClick={copyInviteLink}
