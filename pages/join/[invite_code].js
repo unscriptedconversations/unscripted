@@ -3,6 +3,7 @@ import { useRouter } from 'next/router'
 import { supabase } from '../../lib/supabase'
 import { getFigure } from '../../lib/figures'
 import Logo from '../../components/Logo'
+import { savePendingInvite } from '../../lib/pendingInvite'
 
 function MemberAvatar({ member, size = 32 }) {
   const fig = member?.avatar_figure ? getFigure(member.avatar_figure) : null
@@ -48,11 +49,17 @@ export default function JoinClub() {
   async function loadClub() {
     setStatus('loading')
 
-    const { data: clubData } = await supabase
-      .from('clubs')
-      .select('*')
-      .eq('invite_code', invite_code)
-      .single()
+    // Codes live in club_invites (club_privacy_1.sql); look the club up by id.
+    // Fallback to the old column only if the lookup function isn't there.
+    let clubData = null
+    const { data: clubId, error: lookupErr } = await supabase.rpc('club_id_for_invite', { p_code: String(invite_code) })
+    if (clubId) {
+      const { data } = await supabase.from('clubs').select('*').eq('id', clubId).maybeSingle()
+      clubData = data
+    } else if (lookupErr) {
+      const { data } = await supabase.from('clubs').select('*').eq('invite_code', invite_code).maybeSingle()
+      clubData = data
+    }
 
     if (!clubData) { setStatus('invalid'); return }
     setClub(clubData)
@@ -86,18 +93,17 @@ export default function JoinClub() {
   // ── Join ──────────────────────────────────────────────────────────────────
   async function handleJoin() {
     if (!currentUser) {
-      // Not logged in — send to signup with invite code as return param
-      router.push(`/signup?invite=${invite_code}`)
+      // Not logged in — remember the invite through signup, then come back here
+      savePendingInvite(String(invite_code))
+      router.push(`/signup?invite=${encodeURIComponent(invite_code)}`)
       return
     }
     setStatus('joining')
-    const { error: err } = await supabase.from('club_members').insert({
-      club_id: club.id,
-      member_id: currentUser.id,
-      role: 'member',
-    })
+    setError('')
+    // Works for open and invite-only clubs: the invite code is the permission
+    const { error: err } = await supabase.rpc('join_club_with_code', { p_code: String(invite_code) })
     if (err) {
-      setError('Something went wrong. Please try again.')
+      setError(`Something went wrong. Please try again.${err.code ? ` (Error code: ${err.code})` : ''}`)
       setStatus('preview')
       return
     }
