@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react'
 import { useRouter } from 'next/router'
 import { supabase } from '../lib/supabase'
 import Logo from '../components/Logo'
+import EmailCode from '../components/EmailCode'
 import { normalizeTag, normalizeTags } from '../lib/tags'
 import { olSearch } from '../lib/olSearch'
 import { isWeakPassword, weakPasswordText } from '../lib/passwordRules'
@@ -106,15 +107,6 @@ export default function Signup() {
   // "Confirm email" ON: after signUp there's no session until the email link is
   // clicked. awaitingEmail holds the address while we show "Check your inbox".
   const [awaitingEmail, setAwaitingEmail] = useState('')
-  const [resendState, setResendState] = useState('idle') // idle | sending | sent | error
-  const [resendIn, setResendIn] = useState(0) // seconds until "Resend email" unlocks
-  // 30-second wait after the first email and after each resend
-  useEffect(() => { if (awaitingEmail) setResendIn(30) }, [awaitingEmail])
-  useEffect(() => {
-    if (resendIn <= 0) return
-    const t = setTimeout(() => setResendIn(n => n - 1), 1000)
-    return () => clearTimeout(t)
-  }, [resendIn])
 
   const [regData, setRD] = useState({
     first: '', last: '', email: '', password: '',
@@ -524,17 +516,8 @@ export default function Signup() {
   }
 
 
-  // ── "Check your inbox" (Confirm email ON) ──────────────────────────────────
-  async function resendConfirmation() {
-    if (resendIn > 0 || resendState === 'sending') return
-    setResendState('sending')
-    const { error: err } = await supabase.auth.resend({
-      type: 'signup', email: awaitingEmail,
-      options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
-    })
-    setResendState(err ? 'error' : 'sent')
-    setResendIn(30)
-  }
+  // ── "Check your inbox" (Confirm email ON): enter the 6-digit code ──────────
+  // components/EmailCode verifies it, then /auth/callback resumes onboarding.
   if (awaitingEmail) {
     return (
       <div style={{ minHeight: '100vh', background: 'var(--bg)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '40px 24px' }}>
@@ -542,17 +525,13 @@ export default function Signup() {
           <div style={{ fontSize: 40, marginBottom: 16 }} aria-hidden="true">{'\u2709\uFE0F'}</div>
           <div style={{ fontFamily: 'var(--hd)', fontSize: 30, fontWeight: 600, color: 'var(--ink)', marginBottom: 12 }}>Check your inbox.</div>
           <div style={{ fontFamily: 'var(--ui)', fontSize: 14, color: 'var(--txD)', lineHeight: 1.7, marginBottom: 28 }}>
-            We sent a link to <strong style={{ color: 'var(--ink)' }}>{awaitingEmail}</strong>. Tap it to confirm your email, and you{'\u2019'}ll pick up right where you left off.
-            <br />It can take a minute. Check spam if you don{'\u2019'}t see it.
+            We sent a 6-digit code to <strong style={{ color: 'var(--ink)' }}>{awaitingEmail}</strong>. Enter it below to confirm your email, and you{'\u2019'}ll pick up right where you left off.
+            <br />It can take a minute. Check your spam or junk folder if you don{'\u2019'}t see it.
           </div>
-          <button style={{ ...btnO, width: '100%', opacity: resendState === 'sending' || resendIn > 0 ? 0.5 : 1, cursor: resendIn > 0 ? 'default' : 'pointer' }} disabled={resendState === 'sending' || resendIn > 0} onClick={resendConfirmation}>
-            {resendState === 'sending' ? 'Sending\u2026' : resendIn > 0 ? `Resend email in ${resendIn}s` : 'Resend email'}
-          </button>
-          {resendState === 'sent' && <div style={{ fontFamily: 'var(--ui)', fontSize: 12, color: 'var(--sg)', marginTop: 10 }}>Sent again.</div>}
-          {resendState === 'error' && <div style={{ fontFamily: 'var(--ui)', fontSize: 12, color: '#A0603E', marginTop: 10 }}>Couldn{'\u2019'}t resend just now. Wait a minute and try again.</div>}
+          <EmailCode email={awaitingEmail} startIn={30} />
           <div style={{ marginTop: 20 }}>
             <button style={{ fontFamily: 'var(--ui)', fontSize: 12, fontWeight: 600, color: 'var(--txD)', background: 'none', border: 'none', cursor: 'pointer' }}
-              onClick={() => { setAwaitingEmail(''); setResendState('idle'); setResendIn(0); setRD(d => ({ ...d, password: '' })) }}>
+              onClick={() => { setAwaitingEmail(''); setRD(d => ({ ...d, password: '' })) }}>
               Wrong email? Go back
             </button>
           </div>
