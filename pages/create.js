@@ -13,7 +13,7 @@ export default function CreateClub() {
   const [authChecked, setAuthChecked] = useState(false)
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
-  const [privacy, setPrivacy] = useState('open')
+  const [privacy, setPrivacy] = useState('') // host must pick 'open' or 'invite' (no default)
   const [themes, setThemes] = useState('')
   const [bookTitle, setBookTitle] = useState('')
   const [bookAuthor, setBookAuthor] = useState('')
@@ -82,6 +82,11 @@ export default function CreateClub() {
 
   async function create() {
     if (!currentUser || !name.trim() || !desc.trim()) { setError(!name.trim() ? 'Give your club a name.' : 'Add a short description.'); return }
+    if (privacy !== 'open' && privacy !== 'invite') {
+      setError('Please choose who can join: Open or Invite-only.')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
     setError(''); setCreating(true)
     const tags = themes.split(',').map(t => t.trim()).filter(Boolean)
 
@@ -180,8 +185,8 @@ export default function CreateClub() {
 
           <label style={fl}>Privacy</label>
           <div style={{ display: 'flex', gap: 10, marginBottom: 28 }}>
-            {[['open', 'Open', 'Anyone can join'], ['invite', 'Invite-only', 'Members you invite']].map(([p, l, d]) => (
-              <div key={p} onClick={() => setPrivacy(p)} style={{ flex: 1, padding: '16px 18px', borderRadius: 12, border: privacy === p ? '2px solid var(--tc)' : '1.5px solid var(--bd)', background: privacy === p ? 'rgba(194,122,90,0.04)' : 'var(--sf)', cursor: 'pointer' }}>
+            {[['open', 'Open', 'Anyone can find & join'], ['invite', 'Invite-only', 'Join by invite link or request']].map(([p, l, d]) => (
+              <div key={p} onClick={() => { setPrivacy(p); if (error.startsWith('Please choose who can join')) setError('') }} style={{ flex: 1, padding: '16px 18px', borderRadius: 12, border: privacy === p ? '2px solid var(--tc)' : '1.5px solid var(--bd)', background: privacy === p ? 'rgba(194,122,90,0.04)' : 'var(--sf)', cursor: 'pointer' }}>
                 <div style={{ fontFamily: 'var(--ui)', fontSize: 14, fontWeight: 700, color: 'var(--ink)' }}>{l}</div>
                 <div style={{ fontFamily: 'var(--ui)', fontSize: 12, color: 'var(--txD)', marginTop: 2 }}>{d}</div>
               </div>
