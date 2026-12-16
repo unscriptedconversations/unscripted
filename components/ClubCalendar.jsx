@@ -53,11 +53,16 @@ function icsFor(ev, clubName, url) {
   ].filter(Boolean).join('\r\n')
 }
 
-function blankForm(club) {
+const KIND_DOT = { meeting: 'var(--tc)', announcement: 'var(--sg)', reminder: 'var(--txD)' }
+const WEEKDAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
+
+// New entries default to the day picked on the month grid (or a week from now)
+function blankForm(club, dateKey) {
+  const todayKey = localDate(new Date())
   const d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
   return {
     id: null, kind: 'meeting', title: '', notes: '',
-    date: localDate(d), start: '19:00', end: '20:00',
+    date: dateKey && dateKey >= todayKey ? dateKey : localDate(d), start: '19:00', end: '20:00',
     location: club?.meeting_url || '', chapters: '',
     remindMembers: true, lead: '0',
   }
@@ -75,6 +80,10 @@ export default function ClubCalendar({ club, currentUser, isHost, memberships = 
   const [busyId, setBusyId] = useState(null)
   const [showPast, setShowPast] = useState(false)
   const [openGuests, setOpenGuests] = useState(null)
+  // Month grid (like the iPhone Calendar) or a plain list
+  const [mode, setMode] = useState('month')
+  const [cursor, setCursor] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1) })
+  const [selected, setSelected] = useState(() => localDate(new Date()))
 
   useEffect(() => { if (club?.id) load() }, [club?.id])
 
@@ -166,6 +175,9 @@ export default function ClubCalendar({ club, currentUser, isHost, memberships = 
     setSaving(false)
     if (res.error) { setFormError(`Couldn\u2019t save. Please try again.${res.error.code ? ` (Error code: ${res.error.code})` : ''}`); return }
     setForm(null)
+    // Show the saved entry's day on the month grid
+    setSelected(form.date)
+    setCursor(new Date(start.getFullYear(), start.getMonth(), 1))
     load()
   }
 
@@ -240,12 +252,107 @@ export default function ClubCalendar({ club, currentUser, isHost, memberships = 
     )
   }
 
+  // ── month grid ──
+  const todayKey = localDate(new Date())
+  const byDay = {}
+  for (const ev of events) {
+    const k = localDate(new Date(ev.starts_at))
+    ;(byDay[k] = byDay[k] || []).push(ev)
+  }
+  const year = cursor.getFullYear(), month = cursor.getMonth()
+  const offset = new Date(year, month, 1).getDay()
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+  const cellCount = Math.ceil((offset + daysInMonth) / 7) * 7
+  const cells = Array.from({ length: cellCount }, (_, i) => {
+    const day = i - offset + 1
+    return day >= 1 && day <= daysInMonth ? day : null
+  })
+  const goMonth = delta => setCursor(new Date(year, month + delta, 1))
+  const goToday = () => { const d = new Date(); setCursor(new Date(d.getFullYear(), d.getMonth(), 1)); setSelected(localDate(d)) }
+  const selectedDate = new Date(`${selected}T12:00`)
+  const selectedEvents = byDay[selected] || []
+  const navBtn = { fontFamily: 'var(--ui)', fontSize: 20, lineHeight: 1, color: 'var(--tc)', background: 'none', border: 'none', cursor: 'pointer', padding: '4px 10px' }
+  const segBtn = active => ({ fontFamily: 'var(--ui)', fontSize: 11, fontWeight: 700, padding: '6px 14px', border: 'none', borderRadius: 8, cursor: 'pointer', background: active ? 'var(--sf)' : 'transparent', color: active ? 'var(--ink)' : 'var(--txD)', boxShadow: active ? '0 1px 3px rgba(0,0,0,0.12)' : 'none' })
+
+  const monthView = (
+    <div>
+      <div style={{ background: 'var(--sf)', border: '1px solid var(--bd)', borderRadius: 16, padding: '16px 14px 10px', marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 6px 12px' }}>
+          <div style={{ fontFamily: 'var(--hd)', fontSize: 22, fontWeight: 600, color: 'var(--ink)' }}>
+            {cursor.toLocaleDateString([], { month: 'long' })} <span style={{ color: 'var(--tc)' }}>{year}</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center' }}>
+            <button style={navBtn} onClick={() => goMonth(-1)} aria-label="Previous month">{'‹'}</button>
+            <button style={{ ...navBtn, fontSize: 12, fontWeight: 700 }} onClick={goToday}>Today</button>
+            <button style={navBtn} onClick={() => goMonth(1)} aria-label="Next month">{'›'}</button>
+          </div>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', borderBottom: '1px solid var(--bd)', paddingBottom: 6, marginBottom: 4 }}>
+          {WEEKDAYS.map((w, i) => <div key={i} style={{ textAlign: 'center', fontFamily: 'var(--ui)', fontSize: 10, fontWeight: 700, color: i === 0 || i === 6 ? 'var(--txD)' : 'var(--txM)' }}>{w}</div>)}
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', rowGap: 2 }}>
+          {cells.map((day, i) => {
+            if (!day) return <div key={i} />
+            const key = `${year}-${pad(month + 1)}-${pad(day)}`
+            const evs = byDay[key] || []
+            const isToday = key === todayKey
+            const isSel = key === selected
+            const label = `${new Date(year, month, day).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}${evs.length ? `, ${evs.length} ${evs.length === 1 ? 'entry' : 'entries'}` : ''}`
+            return (
+              <button key={i} onClick={() => setSelected(key)} aria-label={label} aria-pressed={isSel}
+                style={{ background: 'none', border: 'none', borderTop: i >= 7 ? '1px solid var(--bd)' : 'none', padding: '6px 0 4px', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', minHeight: 50 }}>
+                <span style={{
+                  width: 30, height: 30, borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  fontFamily: 'var(--ui)', fontSize: 15, fontWeight: isToday || isSel ? 700 : 500,
+                  background: isSel ? (isToday ? 'var(--tc)' : 'var(--ink)') : 'transparent',
+                  color: isSel ? '#FFF' : isToday ? 'var(--tc)' : 'var(--ink)',
+                }}>{day}</span>
+                <span style={{ display: 'flex', gap: 3, height: 6, marginTop: 3 }} aria-hidden="true">
+                  {evs.slice(0, 3).map(ev => <span key={ev.id} style={{ width: 5, height: 5, borderRadius: '50%', background: KIND_DOT[ev.kind] || 'var(--tc)' }} />)}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+        <div style={{ display: 'flex', gap: 14, justifyContent: 'center', paddingTop: 10, borderTop: '1px solid var(--bd)', marginTop: 4 }}>
+          {Object.entries(KINDS).filter(([k]) => isHost || k !== 'reminder').map(([k, v]) => (
+            <span key={k} style={{ ...small, fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ width: 6, height: 6, borderRadius: '50%', background: KIND_DOT[k] }} />{v.label}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+        <div style={{ fontFamily: 'var(--ui)', fontSize: 11, fontWeight: 700, letterSpacing: 2, textTransform: 'uppercase', color: selected === todayKey ? 'var(--tc)' : 'var(--txD)' }}>
+          {selected === todayKey ? 'Today · ' : ''}{selectedDate.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })}
+        </div>
+        {isHost && !form && selected >= todayKey && <button style={linkBtn} onClick={() => { setForm(blankForm(club, selected)); setFormError('') }}>+ Add on this day</button>}
+      </div>
+      {selectedEvents.length
+        ? selectedEvents.map(ev => renderEvent(ev, new Date(ev.starts_at).getTime() + PAST_GRACE_MS < now))
+        : <div style={{ ...small, padding: '18px 0 8px' }}>{events.length === 0
+            ? (isHost ? 'Nothing scheduled yet. Pick a day and add a meeting, an announcement to send, or a private reminder.' : 'When the host schedules a meeting, it’ll show up here.')
+            : 'Nothing on this day.'}</div>}
+      {selectedEvents.length === 0 && upcoming.length > 0 && <div style={{ marginTop: 18 }}>
+        <div style={{ ...small, fontSize: 11, fontWeight: 700, letterSpacing: 2, textTransform: 'uppercase', marginBottom: 10 }}>Next up</div>
+        {renderEvent(upcoming[0], false)}
+      </div>}
+    </div>
+  )
+
   const f = form
   return (
     <div style={{ maxWidth: 680, paddingBottom: 80 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, marginBottom: 20 }}>
         <div style={{ fontFamily: 'var(--hd)', fontSize: 26, fontWeight: 600, color: 'var(--ink)' }}>Calendar</div>
-        {isHost && !f && <button style={primary} onClick={() => { setForm(blankForm(club)); setFormError('') }}>+ Add</button>}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div role="group" aria-label="Calendar view" style={{ display: 'inline-flex', background: 'var(--sf2)', borderRadius: 10, padding: 3 }}>
+            <button style={segBtn(mode === 'month')} aria-pressed={mode === 'month'} onClick={() => setMode('month')}>Month</button>
+            <button style={segBtn(mode === 'list')} aria-pressed={mode === 'list'} onClick={() => setMode('list')}>List</button>
+          </div>
+          {isHost && !f && <button style={primary} onClick={() => { setForm(blankForm(club, mode === 'month' ? selected : null)); setFormError('') }}>+ Add</button>}
+        </div>
       </div>
 
       {isHost && f && <div style={{ background: 'var(--sf)', border: '1.5px solid var(--tc)', borderRadius: 16, padding: '22px 22px 6px', marginBottom: 24 }}>
@@ -302,6 +409,7 @@ export default function ClubCalendar({ club, currentUser, isHost, memberships = 
 
       {loading ? <div style={small}>Loading{'\u2026'}</div>
         : loadError ? <div role="alert" style={{ ...small, color: '#A0603E' }}>{loadError}</div>
+        : mode === 'month' ? monthView
         : <>
           {upcoming.length === 0 && <div style={{ ...card, display: 'block', textAlign: 'center', padding: '32px 24px' }}>
             <div style={{ fontFamily: 'var(--hd)', fontSize: 18, color: 'var(--ink)', marginBottom: 6 }}>Nothing scheduled yet</div>
