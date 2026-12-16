@@ -4,6 +4,7 @@ import { supabase } from '../../lib/supabase'
 import Tag from '../../components/Tag'
 import TopNav from '../../components/TopNav'
 import ClubChat from '../../components/ClubChat'
+import ClubCalendar from '../../components/ClubCalendar'
 import { notifyMentions, createNotification, notifyClubPost } from '../../lib/notify'
 import ManualBookAdd from '../../components/ManualBookAdd'
 import Bookshelf, { BookCover } from '../../components/Bookshelf'
@@ -249,7 +250,8 @@ export default function ClubPage() {
   // Hosts arriving from a "wants to join" notification land on Settings
   useEffect(() => {
     if (router.query.tab === 'requests' && amHost) setView('settings')
-  }, [router.query.tab, amHost])
+    if (router.query.tab === 'calendar' && amMember) setView('calendar')
+  }, [router.query.tab, amHost, amMember])
 
   // Reading streak: visiting the club page counts as reading activity (once/day).
   useEffect(() => {
@@ -976,7 +978,7 @@ export default function ClubPage() {
           {[
             ['feed', 'Feed'],
             ['members', 'Members'],
-            ...(isMember || isHost ? [['chat', 'Chat'], ['settings', 'Settings']] : []),
+            ...(isMember || isHost ? [['calendar', 'Calendar'], ['chat', 'Chat'], ['settings', 'Settings']] : []),
           ].map(([k, l]) =>
             <button key={k} className={`nav-btn ${view === k ? 'active' : ''}`} style={{ padding: '14px 24px' }} onClick={() => { setView(k); setActiveThread(null); setProfileMember(null) }}>
               {l}
@@ -1083,6 +1085,7 @@ export default function ClubPage() {
         </div>}
 
         {/* CHAT */}
+        {view === 'calendar' && (isMember || isHost) && <ClubCalendar club={club} currentUser={currentUser} isHost={isHost} memberships={memberships} />}
         {view === 'chat' && (isMember || isHost) && <div style={{ paddingBottom: 80 }}>
           <div className="section-title" style={{ marginBottom: 20 }}>Chat</div>
           <ClubChat clubId={id} />
