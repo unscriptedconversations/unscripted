@@ -17,6 +17,8 @@ const VERB = {
   club_post: 'posted',
   join_request: 'asked to join your club',
   join_approved: 'let you into their club',
+  event_reminder: 'scheduled a meeting that\u2019s coming up',
+  host_reminder: 'set a reminder that\u2019s due',
 }
 function clubPostText(n) {
   const c = n.count || 1
