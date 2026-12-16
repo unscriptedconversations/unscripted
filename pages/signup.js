@@ -118,7 +118,7 @@ export default function Signup() {
     first: '', last: '', email: '', password: '',
   })
   const [clubData, setCD] = useState({
-    name: '', desc: '', privacy: 'invite',
+    name: '', desc: '', privacy: '', // host must pick 'open' or 'invite' (no default)
     bookTitle: '', bookAuthor: '', bookCh: '', noCh: false,
     bookKey: null, bookTags: [], // Open Library work ID + subjects of the picked book
   })
@@ -432,7 +432,7 @@ export default function Signup() {
     const { data: club } = await supabase.from('clubs').insert({
       name: clubData.name.trim(),
       description: clubData.desc.trim(),
-      privacy: clubData.privacy,
+      privacy: clubData.privacy === 'invite' ? 'invite' : 'open', // step 2 requires a choice
       creator_id: memberId,
     }).select().single()
     if (!club) return
@@ -973,15 +973,20 @@ export default function Signup() {
                 <label style={fl}>Privacy</label>
                 <div style={{ display: 'flex', gap: 12, marginBottom: 32 }}>
                   {['invite', 'open'].map(p => (
-                    <div key={p} style={{ flex: 1, padding: '18px 20px', borderRadius: 12, border: clubData.privacy === p ? '2px solid var(--tc)' : '1.5px solid var(--bd)', background: clubData.privacy === p ? 'rgba(194,122,90,0.04)' : 'var(--sf)', cursor: 'pointer', textAlign: 'center' }} onClick={() => setCD(d => ({ ...d, privacy: p }))}>
+                    <div key={p} style={{ flex: 1, padding: '18px 20px', borderRadius: 12, border: clubData.privacy === p ? '2px solid var(--tc)' : '1.5px solid var(--bd)', background: clubData.privacy === p ? 'rgba(194,122,90,0.04)' : 'var(--sf)', cursor: 'pointer', textAlign: 'center' }} onClick={() => { setCD(d => ({ ...d, privacy: p })); setError('') }}>
                       <div style={{ fontFamily: 'var(--ui)', fontSize: 13, fontWeight: 700, color: 'var(--ink)', marginBottom: 4 }}>{p === 'invite' ? 'Invite Only' : 'Open'}</div>
                       <div style={{ fontFamily: 'var(--ui)', fontSize: 11, color: 'var(--txD)' }}>{p === 'invite' ? 'Join by invite link or request' : 'Anyone can find & join'}</div>
                     </div>
                   ))}
                 </div>
+                {error && <div role="alert" style={{ fontFamily: 'var(--ui)', fontSize: 13, color: '#A0603E', background: 'rgba(160,96,62,0.08)', borderRadius: 10, padding: '12px 16px', marginTop: -16, marginBottom: 20, lineHeight: 1.5 }}>{error}</div>}
                 <div style={{ display: 'flex', gap: 12 }}>
-                  <button style={btnO} onClick={() => setStep(0)}>Back</button>
-                  <button style={{ ...btn, flex: 1 }} onClick={() => setStep(3)}>Continue</button>
+                  <button style={btnO} onClick={() => { setError(''); setStep(0) }}>Back</button>
+                  <button style={{ ...btn, flex: 1 }} onClick={() => {
+                    if (!clubData.name.trim()) { setError('Please give your club a name.'); return }
+                    if (clubData.privacy !== 'open' && clubData.privacy !== 'invite') { setError('Please choose who can join: Invite Only or Open.'); return }
+                    setError(''); setStep(3)
+                  }}>Continue</button>
                 </div>
               </div>
             )}
